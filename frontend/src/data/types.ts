@@ -18,6 +18,7 @@ export type ModuleMeta = {
   actions: string[]
   actionTargets: Record<string, string>
   metrics: string[]
+  optionalFields?: string[]
 }
 
 export type PageResult = {

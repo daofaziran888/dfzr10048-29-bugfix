@@ -85,14 +85,28 @@ def get_entry(module: str, entry_id: int) -> dict[str, Any]:
 @router.post("/{module}", response_model=ActionResult)
 def create_entry(module: str, payload: EntryPayload) -> ActionResult:
     service = require_service(module)
-    entry, missing = service.create_entry(payload.values)
+    entry, missing, message = service.create_entry_with_message(payload.values)
     if missing:
         return ActionResult(ok=False, message=f"缺少必填字段：{'、'.join(missing)}")
-    return ActionResult(ok=True, message=f"{service.ENTITY}已登记", entry=entry)
+    return ActionResult(ok=True, message=message or f"{service.ENTITY}已登记", entry=entry)
+
+
+def _action_context(payload: ActionPayload) -> dict[str, Any]:
+    context: dict[str, Any] = dict(payload.params or {})
+    extra = payload.model_dump(exclude={"action", "remark", "params"})
+    context.update({key: value for key, value in extra.items() if value is not None})
+    # 兼容部分调用方把动作附加字段放在 values/context 里。
+    for container_name in ("context", "values"):
+        container = context.get(container_name)
+        if isinstance(container, dict):
+            context.update({k: v for k, v in container.items() if v is not None})
+    if payload.remark is not None:
+        context.setdefault("remark", payload.remark)
+    return context
 
 
 @router.post("/{module}/{entry_id}/actions", response_model=ActionResult)
 def run_action(module: str, entry_id: int, payload: ActionPayload) -> ActionResult:
     service = require_service(module)
-    entry, message = service.run_action(entry_id, payload.action.strip())
+    entry, message = service.run_action(entry_id, payload.action.strip(), _action_context(payload))
     return ActionResult(ok=entry is not None, message=message, entry=entry)

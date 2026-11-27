@@ -167,6 +167,17 @@ class PipelineOrchestrator:
         link = "confidence-review"
         ok, msg = self.version.set_review_result(task_id, version_no, passed)
         self._log(link, "review_result", "ok" if ok else f"FAIL:{msg}")
+        if passed and self.qc_gate.is_blocked(task_id):
+            qc_msg = f"抽样质检阻断尚未解除，版本 v{version_no} 不可发布"
+            self._log(link, "sample_qc_gate", f"BLOCKED:{qc_msg}")
+            return {
+                "link": link,
+                "ok": False,
+                "message": qc_msg,
+                "threshold": threshold,
+                "blocked": True,
+                "qc_blocked": True,
+            }
         if passed:
             eff_ok, eff_msg = self.version.set_effective(task_id, version_no)
             self._log(link, "version_effective", "ok" if eff_ok else f"FAIL:{eff_msg}")
@@ -183,17 +194,15 @@ class PipelineOrchestrator:
         self._log(link, "version_override", "ok" if ok else f"FAIL:{msg}")
 
         if ok:
-            review_ok, _ = self.version.set_review_result(task_id, version_no + 1, True)
-            self._log(link, "review_new", "ok" if review_ok else "fail")
-            eff_ok, _ = self.version.set_effective(task_id, version_no + 1)
-            self._log(link, "effective_new", "ok" if eff_ok else "fail")
-
+            # 纠错只生成新版本/触发重算；不能伪造复核或复检通过，更不能自动生效。
             recomputed = self.pack.mark_recompute(f"VER-{task_id}-v{version_no}")
             self._log(link, "pack_recompute", f"{len(recomputed)} packs")
 
         return {
             "link": link, "ok": ok, "message": msg,
             "new_version": new_version_id if entry else None,
+            "recheck_required": ok,
+            "effective": False,
         }
 
     def link7_term_index(
@@ -254,8 +263,9 @@ class PipelineOrchestrator:
         record = self.qc_gate.evaluate(task_id, segment_count, error_count, threshold)
         self._log(link, "evaluate", "blocked" if record.blocked else "passed")
         if record.blocked:
-            self.qc_gate.clear_block(task_id)
-            self._log(link, "correct_triggered", "ok")
+            # 失败报告必须保留阻断，直到纠错后的针对性复检通过；不能在这里或普通审核
+            # 回调里调用 clear_block，否则发布会误放行、复检待办也会失去入口。
+            self._log(link, "correct_triggered", "blocked")
         return {
             "link": link, "ok": not record.blocked,
             "error_rate": record.error_rate, "blocked": record.blocked,
